@@ -1680,6 +1680,32 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
     for (col, code) in codes.iter().enumerate() {
         let v = wb.active().unwrap().value(CellRef::new(0, col as u32));
         let shown = crate::display::value_text_as(wb, &v, code);
+        if code.contains('*') {
+            // The repeat fill prints expanded to the cell's width, not as the display text's one space.
+            assert!(contains(&pdf, "(12--"), "{code} prints without its fill");
+            continue;
+        }
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
+}
+
+#[test]
+fn repeat_fill_prints_across_the_cell_width() {
+    // The accounting format's `* ` pushes the currency sign to the cell's left edge (#4918).
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[12.5, 12.5]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1:B1", "code": "_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"??_);_(@_)"})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A", "chars": 12})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "B", "chars": 24})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let pdf = String::from_utf8_lossy(&pdf);
+    let gaps: Vec<usize> = pdf
+        .lines()
+        .filter_map(|l| l.strip_suffix(") Tj")?.split_once('(').map(|(_, t)| t.to_string()))
+        .filter(|t| t.contains("12.50"))
+        .map(|t| t.split_once('$').map_or(0, |(_, rest)| rest.len() - rest.trim_start().len()))
+        .collect();
+    assert_eq!(gaps.len(), 2, "both amounts print: {gaps:?}");
+    assert!(gaps.iter().all(|&g| g > 1), "the fill prints as one space: {gaps:?}");
+    assert!(gaps[1] > gaps[0], "the wider column has no wider fill: {gaps:?}");
 }

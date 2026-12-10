@@ -241,6 +241,26 @@ fn format_for_print(v: &Value, code: &str, wb: &gridcraft_model::Workbook) -> gr
     crate::display::format(v, code, wb)
 }
 
+/// The most repeats a `*x` fill prints in one cell, as in the grid; a cell's width bounds it first.
+const MAX_FILL_REPEATS: usize = 8192;
+
+/// The formatted text and, when it prints on one flat line, its `*x` repeat fill to expand to the
+/// cell's width; otherwise the text with the fill's single space and no fill.
+fn split_fill(text: String, fill: Option<(char, usize)>, flat: bool) -> (String, Option<(char, usize)>) {
+    if flat { (text, fill) } else { (with_fill_space(text, fill), None) }
+}
+
+/// Inserts as many `*x` fill characters at byte `fill.1` as fit between the text's width and the
+/// available width (`widths`, in points), as the grid does, and returns the text's new width.
+fn expand_fill(text: &mut String, fill: Option<(char, usize)>, font: Font, size: f32, widths: (f32, f32), direction: TextDirection) -> f32 {
+    let (avail, tw) = widths;
+    let Some((ch, pos)) = fill.filter(|&(_, pos)| pos <= text.len() && text.is_char_boundary(pos)) else { return tw };
+    let cw = gridcraft_pdf::text_width(font, size, ch.encode_utf8(&mut [0; 4])).max(0.1);
+    let n = (((avail - tw) / cw).floor().max(0.0) as usize).min(MAX_FILL_REPEATS);
+    text.insert_str(pos, &ch.to_string().repeat(n));
+    gridcraft_pdf::text_width_with_direction(font, size, text, direction)
+}
+
 /// `text` with a single space where a `*x` repeat fill would expand (at byte `fill.1`), as
 /// [`crate::display::value_text_as`] gives it.
 fn with_fill_space(mut text: String, fill: Option<(char, usize)>) -> String {
@@ -288,6 +308,10 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     }
     let is_num = matches!(v, Value::Number(_));
     let wrap = st.align.wrap;
+    let rot = st.align.rotation;
+    // A `*x` repeat fill on a flat single line is expanded to the cell's width below, as the grid
+    // draws it; wrapped or rotated text keeps the single space.
+    let mut fill = None;
     let mut text = if sh.show_formulas {
         crate::display::cell_text(wb, sh, c)
     } else if code == "General"
@@ -298,7 +322,9 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         gridcraft_numfmt::format_general_fit(n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)))
     } else {
         // The look's code, which a conditional format can override (#1163), formatted once above.
-        with_fill_space(formatted.text, formatted.fill)
+        let (text, flat_fill) = split_fill(formatted.text, formatted.fill, !wrap && rot == 0);
+        fill = flat_fill;
+        text
     };
     if !wrap {
         text = text.replace(['\n', '\r'], " ");
@@ -316,9 +342,10 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
         text = "#".repeat(((avail / hash).floor().max(1.0) as usize).min(255));
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
+        fill = None;
     }
+    tw = expand_fill(&mut text, fill, font, size, (avail, tw), direction);
     let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
-    let rot = st.align.rotation;
     let rotated = rot != 0 && rot != 255;
     // Rotated text wraps along its own direction: upright (±90°) text to the row height.
     let lines: Vec<TextLine> = match (wrap, rotated) {
